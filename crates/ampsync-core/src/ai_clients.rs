@@ -148,6 +148,7 @@ impl Env {
             .unwrap_or_else(|| home.join(".codex"))
             .join("config.toml");
 
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut desktop_dirs = vec![dirs.config_dir().join("Claude")];
         #[cfg(windows)]
         if let Some(local) = env_dir("LOCALAPPDATA")
