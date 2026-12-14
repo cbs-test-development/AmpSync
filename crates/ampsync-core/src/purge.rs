@@ -3,7 +3,8 @@
 //! Deleted: every saved session in the OS keychain (all hosts in the index, then the index), the
 //! settings directory, the whole per-user data directory (job state, sign-in profile, queue,
 //! update-check cache), the desktop app's WebView cache and, on Windows, the per-user registration
-//! that labels the desktop app's notifications. Download destinations are never
+//! that labels the desktop app's notifications. AmpSync's entries in Claude Code, Codex and Claude
+//! Desktop (D30) are removed too: through the CLIs when on PATH, else by editing the files. Download destinations are never
 //! touched: the only reference to them is a text file inside the data directory.
 //!
 //! Best effort: a failure is recorded in [`PurgeReport::errors`] and the rest carries on. Symbolic
@@ -106,7 +107,23 @@ pub fn purge_all() -> Result<PurgeReport, Error> {
         Err(e) => report.errors.push(format!("notification registration: {e}")),
     }
     report.errors.extend(setup_errors);
+    report.errors.extend(remove_ai_client_entries());
     Ok(report)
+}
+
+/// Remove AmpSync's entries from Claude Code, Codex and Claude Desktop (D30). Best effort: what
+/// could not be removed comes back as readable text. Does nothing for a client without an entry.
+fn remove_ai_client_entries() -> Vec<String> {
+    let Some(exe) = crate::ai_clients::registered_exe() else {
+        return Vec::new();
+    };
+    let Some(env) = crate::ai_clients::Env::from_system(exe) else {
+        return Vec::new();
+    };
+    crate::ai_clients::remove_all(&env, &crate::ai_clients::SystemRunner)
+        .into_iter()
+        .map(|e| format!("AI tools: {e}"))
+        .collect()
 }
 
 /// AppUserModelID of the desktop app (its bundle identifier). The desktop app registers it under

@@ -1,8 +1,10 @@
+import { addApproval, answerMessage, removeApproval, type ApprovalAnswer } from "./aiclients";
 import { api, on, toCmdError } from "./api";
 import { inFlight, inferChunk, isRanged, RangeMap, rangeCount } from "./fillmap";
 import { MAX_LANES, type LaneMark } from "./lanes";
 import type { SignInPhase } from "./signin";
 import type {
+  ApprovalRequest,
   AppInfo,
   ContributorList,
   EngineEvent,
@@ -126,6 +128,10 @@ class Store {
   /** The browser link set-up guide is open. */
   guideOpen = $state(false);
   ready = $state(false);
+  /** AI-started downloads waiting for the user's answer (D31), oldest first. */
+  approvals = $state<ApprovalRequest[]>([]);
+  /** Prompts closed with Escape: still waiting, shown again from the queue row's "Review". */
+  approvalsDismissed = $state<number[]>([]);
   /** A SharePoint link that arrived by paste, drop or the tray; New download opens it. */
   incoming = $state<{ link: string; n: number } | null>(null);
   /** Short inline message under the top bar, e.g. for a paste that is not a SharePoint folder link. */
@@ -153,11 +159,11 @@ class Store {
 
   get waiting(): QueueItem[] {
     const a = this.active;
-    return this.queue.filter((q) => q.id !== a?.id && (q.status === "queued" || q.status === "paused"));
+    return this.queue.filter((q) => q.id !== a?.id && (q.status === "queued" || q.status === "paused" || q.status === "awaiting_approval"));
   }
 
   get finished(): QueueItem[] {
-    return this.queue.filter((q) => q.status === "done" || q.status === "failed" || q.status === "cancelled").reverse();
+    return this.queue.filter((q) => q.status === "done" || q.status === "failed" || q.status === "cancelled" || q.status === "denied").reverse();
   }
 
   get expired(): SessionInfo[] {
@@ -478,6 +484,8 @@ class Store {
 
     await on<QueueItem[]>("queue-changed", (q) => {
       this.queue = q;
+      // Answered somewhere else (cancelled by the AI, or by hand in the queue): stop asking.
+      this.approvals = this.approvals.filter((a) => !q.some((i) => i.id === a.id && i.status !== "awaiting_approval"));
       const ids = new Set(q.map((i) => i.id));
       for (const k of Object.keys(this.live)) if (!ids.has(Number(k))) this.dropJob(Number(k));
     });
@@ -490,6 +498,10 @@ class Store {
       if (p.state !== "choosing") this.signInChoose = null;
     });
     await on<LinkStatus>("link-state", (l) => (this.link = l));
+    await on<ApprovalRequest>("ai-approval", (r) => {
+      this.approvals = addApproval(this.approvals, r);
+      this.approvalsDismissed = this.approvalsDismissed.filter((id) => id !== r.id);
+    });
     await on<{ host: string }>("signin-choose", (p) => (this.signInChoose = p.host));
     await on<boolean>("close-requested", (active) => {
       this.closeActive = active;
@@ -517,9 +529,41 @@ class Store {
     if (!this.link) this.link = await api.linkStatus().catch(() => null);
     // A question that was asked before this page was listening (the window was hidden).
     this.signInChoose = (await api.pendingSignInChoice().catch(() => null)) ?? this.signInChoose;
+    // Questions asked before this page was listening (the window was hidden or reloading).
+    await this.refreshApprovals();
     this.ready = true;
     setInterval(() => this.sample(), 1000);
     if (!settings.tour_seen) this.startTour();
+  }
+
+  async refreshApprovals() {
+    try {
+      const pending = await api.aiApprovalPending();
+      this.approvals = pending.reduce((list, r) => addApproval(list, r), [] as ApprovalRequest[]);
+    } catch {
+      /* not critical: the next event or reload asks again */
+    }
+  }
+
+  dismissApproval(id: number) {
+    if (!this.approvalsDismissed.includes(id)) this.approvalsDismissed = [...this.approvalsDismissed, id];
+  }
+
+  reviewApproval(id: number) {
+    this.approvalsDismissed = this.approvalsDismissed.filter((d) => d !== id);
+  }
+
+  /** Answer the prompt; "always" also turns the ask-first setting off. */
+  async answerApproval(req: ApprovalRequest, answer: ApprovalAnswer) {
+    try {
+      await api.aiApprovalAnswer(req.id, answer);
+      this.approvals = removeApproval(this.approvals, req.id);
+      this.toast(answerMessage(answer, req.client));
+      if (answer === "always") this.settings = await api.getSettings();
+    } catch (e) {
+      this.toast(toCmdError(e).message);
+      await this.refreshApprovals();
+    }
   }
 
   tourReturn: ViewId = "transfers";

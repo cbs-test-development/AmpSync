@@ -1,0 +1,23 @@
+[package]
+name = "ampsync-mcp"
+description = "AmpSync MCP server: lets AI assistants list and download SharePoint folders (stdio)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ampsync-core.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["io-std", "rt", "net"] }
+url.workspace = true
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+bytes = "1"
+percent-encoding.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net", "io-std", "rt-multi-thread"] }

@@ -69,14 +69,14 @@ pub enum VerifiedBy {
 }
 
 /// A file that did not complete.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileFailure {
     pub rel_path: RelPath,
     pub error: String,
 }
 
 /// Result of a finished job.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Summary {
     /// Files downloaded and verified in this run.
     pub downloaded: u64,
@@ -86,7 +86,11 @@ pub struct Summary {
     pub failed: u64,
     /// Bytes transferred in this run.
     pub bytes: u64,
-    #[serde(rename = "elapsed_ms", serialize_with = "as_millis")]
+    #[serde(
+        rename = "elapsed_ms",
+        serialize_with = "as_millis",
+        deserialize_with = "from_millis"
+    )]
     pub elapsed: Duration,
     pub failures: Vec<FileFailure>,
 }
@@ -95,13 +99,17 @@ fn as_millis<S: serde::Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error
     s.serialize_u64(u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+fn from_millis<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    u64::deserialize(d).map(Duration::from_millis)
+}
+
 /// Progress notifications. Every job emits exactly one terminal event (`Finished`, `Failed` or
 /// `Cancelled`) before `JobHandle::wait` resolves; treat the first one as the end of the job.
 /// Serialised as one JSON object per event with a snake_case `type` tag,
 /// e.g. `{"type":"file_started","rel_path":"a/b.txt","size":10,"lane":0}`; durations are
 /// serialised as milliseconds under `*_ms` names. Used verbatim by `ampsync get --json` and by
 /// the desktop frontend.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     /// The job starts. `skipped` / `skipped_bytes` count the files left alone because they are
@@ -166,7 +174,11 @@ pub enum Event {
         will_retry: bool,
     },
     Throttled {
-        #[serde(rename = "retry_after_ms", serialize_with = "as_millis")]
+        #[serde(
+            rename = "retry_after_ms",
+            serialize_with = "as_millis",
+            deserialize_with = "from_millis"
+        )]
         retry_after: Duration,
     },
     /// The job is now paused until a new session arrives (D9).
@@ -2179,6 +2191,88 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
             r#"{"type":"planned","files":1,"bytes":2,"skipped":3,"skipped_bytes":4}"#
+        );
+    }
+
+    #[test]
+    fn every_event_round_trips() {
+        let rel = |s: &str| RelPath::new(s).unwrap();
+        let events = vec![
+            Event::Planned {
+                files: 1,
+                bytes: 2,
+                skipped: 3,
+                skipped_bytes: 4,
+            },
+            Event::FileStarted {
+                rel_path: rel("a/b.txt"),
+                size: 10,
+                lane: 1,
+                done_ranges: vec![0, 2],
+            },
+            Event::RangeDone {
+                rel_path: rel("a"),
+                index: 1,
+                count: 4,
+            },
+            Event::LanesChanged {
+                lanes: 5,
+                reason: LanesReason::Budget,
+            },
+            Event::Progress {
+                bytes_done: 1,
+                bytes_total: 2,
+                rate_bps: 3,
+            },
+            Event::LaneProgress {
+                lane: 0,
+                rel_path: rel("x"),
+                offset: 5,
+                size: 9,
+            },
+            Event::FileVerified {
+                rel_path: rel("x"),
+                by: VerifiedBy::SizeAndEtag,
+            },
+            Event::FileSkipped { rel_path: rel("x") },
+            Event::FileFailed {
+                rel_path: rel("x"),
+                error: "boom".into(),
+                will_retry: true,
+            },
+            Event::Throttled {
+                retry_after: Duration::from_millis(1500),
+            },
+            Event::AuthExpired { host: "h".into() },
+            Event::DiskFull {
+                path: "p".into(),
+                needed: 1,
+                free: 0,
+            },
+            Event::Paused,
+            Event::Resumed,
+            Event::Finished(Summary {
+                downloaded: 1,
+                skipped: 2,
+                failed: 1,
+                bytes: 3,
+                elapsed: Duration::from_millis(4000),
+                failures: vec![FileFailure {
+                    rel_path: rel("f"),
+                    error: "e".into(),
+                }],
+            }),
+            Event::Failed { error: "x".into() },
+            Event::Cancelled,
+        ];
+        for e in events {
+            let json = serde_json::to_string(&e).unwrap();
+            let back: Event = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json, "{json}");
+        }
+        let back: Event = serde_json::from_str(r#"{"type":"throttled","retry_after_ms":1500}"#).unwrap();
+        assert!(
+            matches!(back, Event::Throttled { retry_after } if retry_after == Duration::from_millis(1500))
         );
     }
 

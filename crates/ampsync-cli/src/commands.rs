@@ -5,7 +5,7 @@ use std::io::{BufRead, IsTerminal, Write};
 
 use ampsync_core::Error;
 use ampsync_core::PurgeReport;
-use ampsync_core::auth::{FileStore, KeyringStore, SESSION_STORE_ENV, Session, SessionStore, SignInMethod};
+use ampsync_core::auth::{SESSION_STORE_ENV, Session, SessionStore, SignInMethod};
 use ampsync_core::link::{self, LinkKind, ParsedLink};
 use ampsync_core::remote::{ClassicRemote, Remote, RemoteEntry};
 use ampsync_core::settings::Settings;
@@ -57,16 +57,8 @@ pub fn start_url(link: &ParsedLink) -> Url {
 /// Where this run keeps sessions: the OS keychain, unless `AMPSYNC_SESSION_STORE=file` opts in to
 /// plain files under the data directory (for containers and headless servers without a keychain).
 pub fn session_store() -> Result<Box<dyn SessionStore>, Failure> {
-    let value = std::env::var(SESSION_STORE_ENV).unwrap_or_default();
-    match value.trim().to_ascii_lowercase().as_str() {
-        "" | "keychain" => Ok(Box::new(KeyringStore::new())),
-        "file" => FileStore::default_location()
-            .map(|s| Box::new(s) as Box<dyn SessionStore>)
-            .map_err(|e| Failure::from_core(&e, "")),
-        other => Err(Failure::usage(format!(
-            "{SESSION_STORE_ENV} is set to \"{other}\"; the allowed values are \"keychain\" (the default) and \"file\""
-        ))),
-    }
+    ampsync_core::auth::StoreKind::from_env().map_err(Failure::usage)?;
+    ampsync_core::auth::default_store().map_err(|e| Failure::from_core(&e, ""))
 }
 
 pub fn require_session(store: &dyn SessionStore, host: &str, link_text: &str) -> Result<Session, Failure> {

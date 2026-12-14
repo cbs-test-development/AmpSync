@@ -74,7 +74,7 @@ The release archive is `ampsync-<version>-x86_64-unknown-linux-gnu.tar.gz` on th
 ```dockerfile
 FROM debian:bookworm-slim
 
-# Replace with the version you want, e.g. 1.3.0
+# Replace with the version you want, e.g. 1.4.0
 ARG AMPSYNC_VERSION
 
 RUN apt-get update \
@@ -100,7 +100,7 @@ ENTRYPOINT ["ampsync"]
 Build it:
 
 ```bash
-docker build --build-arg AMPSYNC_VERSION=1.3.0 -t ampsync .
+docker build --build-arg AMPSYNC_VERSION=1.4.0 -t ampsync .
 ```
 
 To check the download against the published checksums, compare it with `SHA256SUMS.txt` on the release page.
@@ -173,6 +173,16 @@ ampsync ls "$URL" --depth 2
 | `4` | The job finished but some files failed. Rerun to retry them |
 
 Exit code `3` is the one to watch for. `get` and `ls` also print `Sign-in expired for <host>. Run ampsync login ... , then run the same command again to resume.` to standard error. With `--json`, `get` also prints an `auth_expired` event.
+
+## Using it from an AI assistant
+
+`ampsync mcp` runs a tool server on standard input and output, so an assistant that can start a container command (or runs inside the container) can list and download folders with the same sign-in. There is no app in a container, so it always runs on its own:
+
+```bash
+docker run --rm -i -v ampsync-data:/data/ampsync -v "$PWD/projects:/work/projects" ampsync mcp
+```
+
+Sign in first as above. The assistant cannot open a sign-in window here, and it can only save into the folders AmpSync allows for it, which in a container usually means listing them in the settings file first. See [Use AmpSync from Claude and Codex](mcp.md#headless-and-docker).
 
 ## When the session expires
 

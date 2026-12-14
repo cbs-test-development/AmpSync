@@ -7,7 +7,6 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 use crate::Error;
@@ -266,13 +265,8 @@ pub fn encode_line<T: Serialize>(msg: &T) -> io::Result<Vec<u8>> {
 
 // --- places -----------------------------------------------------------------------------------
 
-/// Windows pipe name for a user: `\\.\pipe\ampsync-link-<first 16 hex of sha256(identity)>`.
-/// The desktop passes the user's SID string as `user_identity`.
-pub fn pipe_name_for(user_identity: &str) -> String {
-    let digest = Sha256::digest(user_identity.as_bytes());
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    format!(r"\\.\pipe\ampsync-link-{hex}")
-}
+/// Windows pipe name for a user (`\\.\pipe\ampsync-link-<hash>`); lives in [`crate::ipc`].
+pub use crate::ipc::pipe_name_for;
 
 /// Linux socket: `$XDG_RUNTIME_DIR/ampsync-link.sock`, else `<data dir>/link.sock`.
 pub fn socket_path(runtime_dir: Option<&Path>, data_dir: &Path) -> PathBuf {

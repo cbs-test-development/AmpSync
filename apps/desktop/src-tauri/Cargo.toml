@@ -23,6 +23,8 @@ base64 = { workspace = true }
 
 [dependencies]
 ampsync-core = { workspace = true }
+ampsync-mcp = { workspace = true }
+async-trait = { workspace = true }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
@@ -54,3 +56,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 tauri-winrt-notification = "0.8"
+
+[dev-dependencies]
+tempfile = { workspace = true }

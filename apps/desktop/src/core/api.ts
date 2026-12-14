@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  ApprovalDecision,
+  ApprovalRequest,
+  AiClientStatus,
+  AiSettings,
   AppInfo,
   CmdError,
   ContributorList,
@@ -64,6 +68,16 @@ export const api = {
   linkTest: () => invoke<LinkTestResult>("link_test"),
   linkUnlink: () => invoke<void>("link_unlink"),
   linkDismissNudge: () => invoke<void>("link_dismiss_nudge"),
+  /** Downloads an AI tool started that wait for the user's answer. */
+  aiApprovalPending: () => invoke<ApprovalRequest[]>("ai_approval_pending"),
+  /** Answer an AI download prompt (the `ai-approval` event): allow, allow and stop asking, or deny. */
+  aiApprovalAnswer: (id: number, decision: ApprovalDecision) =>
+    invoke<void>("ai_approval_answer", { id, decision }),
+  aiClientsStatus: () => invoke<AiClientStatus[]>("ai_clients_status"),
+  aiClientConnect: (id: string) => invoke<AiClientStatus>("ai_client_connect", { id }),
+  aiClientDisconnect: (id: string) => invoke<AiClientStatus>("ai_client_disconnect", { id }),
+  aiSettingsGet: () => invoke<AiSettings>("ai_settings_get"),
+  aiSettingsSet: (patch: { allowed_roots?: string[]; confirm?: boolean; allow_anywhere?: boolean }) => invoke<AiSettings>("ai_settings_set", { patch }),
   closeDecision: (choice: "tray" | "pause", remember: boolean) =>
     invoke<void>("close_decision", { decision: { choice, remember } }),
 };

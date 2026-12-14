@@ -8,6 +8,7 @@
   import type { DiskSpace, QueueItem } from "../core/types";
   import Chart from "../parts/Chart.svelte";
   import NotifyPrompt from "../parts/NotifyPrompt.svelte";
+  import { aiTagTitle } from "../core/aiclients";
   import LinkNudge from "../parts/LinkNudge.svelte";
   import FillMap from "../parts/FillMap.svelte";
 
@@ -207,6 +208,8 @@
       case "done": return q.summary && q.summary.failed > 0 ? `${q.summary.failed} failed` : "finished";
       case "failed": return "stopped";
       case "cancelled": return "cancelled";
+      case "awaiting_approval": return "needs approval";
+      case "denied": return "denied";
     }
   }
   function statusClass(q: QueueItem): string {
@@ -435,11 +438,13 @@
         {/if}
         {#each app.waiting as q (q.id)}
           <div class="qitem">
-            <span class="t">{q.title}</span><span class="sz">{size(q.est_bytes)}</span>
+            <span class="t">{q.title}{#if aiTagTitle(q.origin)}<span class="tag" title={aiTagTitle(q.origin)}>AI</span>{/if}</span><span class="sz">{size(q.est_bytes)}</span>
             <span class="p">{q.path_label}</span>
             <span class="q-actions">
               <span class="state {statusClass(q)}">{statusText(q)}</span>
-              {#if q.status === "paused"}
+              {#if q.status === "awaiting_approval"}
+                <button type="button" class="link" onclick={() => app.reviewApproval(q.id)}>Review</button>
+              {:else if q.status === "paused"}
                 <button type="button" class="link" onclick={() => act(() => api.resume(q.id))}>Resume</button>
               {:else}
                 <button type="button" class="link" onclick={() => act(() => api.pause(q.id))}>Hold</button>
@@ -455,9 +460,11 @@
           <div class="q-sep"><span class="label">Finished</span><button type="button" class="link" onclick={() => act(() => api.clearFinished())}>Clear</button></div>
           {#each app.finished as q (q.id)}
             <div class="qitem">
-              <span class="t">{q.title}</span><span class="state {statusClass(q)}">{statusText(q)}</span>
+              <span class="t">{q.title}{#if aiTagTitle(q.origin)}<span class="tag" title={aiTagTitle(q.origin)}>AI</span>{/if}</span><span class="state {statusClass(q)}">{statusText(q)}</span>
               <span class="p">
-                {#if q.summary}
+                {#if q.status === "denied"}
+                  You denied this download. {q.path_label}
+                {:else if q.summary}
                   {num(q.summary.downloaded)} saved · {num(q.summary.skipped)} already there · {size(q.summary.bytes)}
                 {:else if q.error}
                   {q.error}
@@ -466,7 +473,9 @@
                 {/if}
               </span>
               <span class="q-actions">
-                <button type="button" class="link" onclick={() => act(() => api.retry(q.id))}>{q.status === "done" && !q.summary?.failed ? "Check again" : "Try again"}</button>
+                {#if q.status !== "denied"}
+                  <button type="button" class="link" onclick={() => act(() => api.retry(q.id))}>{q.status === "done" && !q.summary?.failed ? "Check again" : "Try again"}</button>
+                {/if}
               </span>
             </div>
           {/each}
@@ -547,6 +556,7 @@
   .qitem:last-child { border-bottom: 0; }
   .qitem .t { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .qitem .p { font: 11px var(--f-mono); color: var(--muted); grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag { font: 600 10px/1 var(--f-display); letter-spacing: .08em; text-transform: uppercase; color: var(--info); border: 1px solid var(--info); border-radius: 2px; padding: 2px 4px; margin-left: 8px; vertical-align: 1px; }
   .qitem .sz { font: 12px var(--f-mono); color: var(--muted); }
   .qitem.active .t::before { content: "▸ "; color: var(--signal); }
   .q-actions { grid-column: 1 / -1; display: flex; gap: 14px; align-items: center; }

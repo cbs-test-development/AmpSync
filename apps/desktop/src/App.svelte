@@ -11,6 +11,7 @@
   import About from "./views/About.svelte";
   import Tour from "./parts/Tour.svelte";
   import ClosePrompt from "./parts/ClosePrompt.svelte";
+  import AiApproval from "./parts/AiApproval.svelte";
   import SignInChooser from "./parts/SignInChooser.svelte";
   import LinkGuide from "./parts/LinkGuide.svelte";
   import LinkDrop from "./parts/LinkDrop.svelte";
@@ -111,6 +112,7 @@
 
 {#if app.tourOpen}<Tour />{/if}
 {#if app.closePrompt}<ClosePrompt />{/if}
+<AiApproval />
 {#if app.signInChoose}<SignInChooser />{/if}
 {#if app.guideOpen}<LinkGuide />{/if}
 <LinkDrop />

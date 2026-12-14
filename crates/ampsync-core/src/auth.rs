@@ -17,12 +17,49 @@ use crate::Error;
 
 mod browser;
 mod file_store;
+pub mod probe_url;
 
 pub use file_store::FileStore;
 
 /// Environment variable that selects where the CLI keeps sessions: `file` for [`FileStore`]
 /// (headless machines without a keychain); unset, empty or `keychain` for the OS keychain.
 pub const SESSION_STORE_ENV: &str = "AMPSYNC_SESSION_STORE";
+
+/// Where sessions are kept, as chosen by [`SESSION_STORE_ENV`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreKind {
+    Keychain,
+    File,
+}
+
+impl StoreKind {
+    /// Parse the variable's value: empty or `keychain`, or `file` (case-insensitive). The error
+    /// is a ready-to-show message.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "keychain" => Ok(Self::Keychain),
+            "file" => Ok(Self::File),
+            other => Err(format!(
+                "{SESSION_STORE_ENV} is set to \"{other}\"; the allowed values are \"keychain\" (the default) and \"file\""
+            )),
+        }
+    }
+
+    /// From the environment; unset counts as the keychain.
+    pub fn from_env() -> Result<Self, String> {
+        Self::parse(&std::env::var(SESSION_STORE_ENV).unwrap_or_default())
+    }
+}
+
+/// Where this process keeps sessions: the OS keychain, unless `AMPSYNC_SESSION_STORE=file` opts
+/// in to plain files under the data directory (containers and headless servers). An invalid
+/// value is `Error::State` (callers that need a usage error check [`StoreKind::from_env`] first).
+pub fn default_store() -> Result<Box<dyn SessionStore>, Error> {
+    match StoreKind::from_env().map_err(Error::State)? {
+        StoreKind::Keychain => Ok(Box::new(KeyringStore::new())),
+        StoreKind::File => Ok(Box::new(FileStore::default_location()?)),
+    }
+}
 
 /// How a session was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

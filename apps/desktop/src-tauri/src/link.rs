@@ -608,103 +608,22 @@ where
     emit_state(&app);
 }
 
-#[cfg(windows)]
-fn create_pipe(name: &str, first: bool) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-    let sid = crate::link_ipc::current_user_sid()?;
-    // Only this user may open the pipe; remote clients are refused outright.
-    let mut security = crate::link_ipc::PipeSecurity::only_for(&sid)?;
-    let mut options = ServerOptions::new();
-    // The first instance must be ours: if another process already owns the name, creating it fails
-    // instead of silently joining a pipe someone else controls.
-    options.first_pipe_instance(first).reject_remote_clients(true);
-    // SAFETY: the pointer refers to a live SECURITY_ATTRIBUTES with a valid descriptor; the system
-    // copies the descriptor during the call.
-    unsafe { options.create_with_security_attributes_raw(name, security.as_ptr()) }
-}
-
-#[cfg(windows)]
+/// Serve the browser link on its per-user pipe or socket (`link_ipc::listen` does the listening).
 async fn serve(app: AppHandle) {
-    let name = match crate::link_ipc::pipe_name() {
+    #[cfg(windows)]
+    let endpoint = match crate::link_ipc::pipe_name() {
         Ok(n) => n,
         Err(e) => {
             tracing::warn!("browser link is off: cannot name its pipe: {e}");
             return;
         }
     };
-    let mut server = match create_pipe(&name, true) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("browser link is off: cannot create its pipe: {e}");
-            return;
-        }
-    };
-    loop {
-        if let Err(e) = server.connect().await {
-            tracing::warn!("browser link pipe: {e}");
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            server = loop {
-                match create_pipe(&name, false) {
-                    Ok(s) => break s,
-                    Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
-                }
-            };
-            continue;
-        }
-        let connected = server;
-        // The next instance exists before this client is served, so the name never goes away.
-        server = loop {
-            match create_pipe(&name, false) {
-                Ok(s) => break s,
-                Err(e) => {
-                    tracing::warn!("browser link pipe: {e}");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-            }
-        };
-        tauri::async_runtime::spawn(serve_conn(app.clone(), connected));
-    }
-}
-
-#[cfg(unix)]
-async fn serve(app: AppHandle) {
-    use std::os::unix::fs::PermissionsExt;
-    use tokio::net::{UnixListener, UnixStream};
-    let path = crate::link_ipc::socket_path();
-    if path.exists() {
-        // A socket nobody listens on is left over from a crash; a live one means another AmpSync.
-        if UnixStream::connect(&path).await.is_ok() {
-            tracing::warn!("browser link is off: another AmpSync owns its socket");
-            return;
-        }
-        let _ = std::fs::remove_file(&path);
-    }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let listener = match UnixListener::bind(&path) {
-        Ok(l) => l,
-        Err(e) => {
-            tracing::warn!("browser link is off: cannot create its socket: {e}");
-            return;
-        }
-    };
-    if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
-        tracing::warn!("browser link is off: cannot restrict its socket: {e}");
-        let _ = std::fs::remove_file(&path);
-        return;
-    }
-    loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
-                tauri::async_runtime::spawn(serve_conn(app.clone(), stream));
-            }
-            Err(e) => {
-                tracing::warn!("browser link socket: {e}");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-    }
+    #[cfg(unix)]
+    let endpoint = crate::link_ipc::socket_path();
+    crate::link_ipc::listen("browser link", endpoint, move |stream| {
+        tauri::async_runtime::spawn(serve_conn(app.clone(), stream));
+    })
+    .await;
 }
 
 /// Start the server. Always on (even before the link is set up): the first `hello` from a freshly

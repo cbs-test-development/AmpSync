@@ -179,7 +179,7 @@ jobs:
           # The Linux CLI is a headless build: sign in with Edge/Chrome or a pasted session.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            cargo_flags: --no-default-features
+            cargo_flags: --no-default-features --features mcp
     env:
       VERSION: ${{ needs.verify.outputs.version }}
     steps:
