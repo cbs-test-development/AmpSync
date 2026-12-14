@@ -40,11 +40,11 @@ The Windows files are not code-signed yet, so SmartScreen does not recognise the
 If you want to be sure you have the file the project published, compare its checksum with the one in `SHA256SUMS.txt` on the release page:
 
 ```powershell
-Get-FileHash .\AmpSync_1.3.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\AmpSync_1.4.0_x64-setup.exe -Algorithm SHA256
 ```
 
 ```bash
-sha256sum AmpSync_1.3.0_amd64.AppImage
+sha256sum AmpSync_1.4.0_amd64.AppImage
 ```
 
 ## First run
@@ -64,7 +64,8 @@ More detail is in the [user guide](docs/user-guide.md).
 - **Your sign-in stays on your machine**, in the operating system's keychain (Windows Credential Manager, or the Secret Service on Ubuntu).
 - **It never reads your browser profile files.** It does not read, copy or sign in to Edge, Chrome, Teams or anything else you use. Its own sign-in window keeps a separate profile in AmpSync's own folder, and "Sign out" deletes it.
 - **The browser link is opt-in.** If you set it up, a small AmpSync extension in your own Edge or Chrome shares only your SharePoint sign-in cookies with AmpSync on this computer. It never reads passwords, other sites or browsing history. It stays on this computer, and you can unlink it at any time in the Sign-ins view.
-- **It talks to two places only:** your SharePoint tenant (to list and download the files you asked for) and GitHub (an optional once-a-day check for a newer release, which you can turn off in Settings). The browser link stays on this computer. It never installs updates by itself.
+- **AI tools are opt-in.** Nothing is set up until you press Connect in Settings, and it runs only on this computer. What an assistant's tools return (folder and file names, sizes and download progress) goes to the AI app you use and from there to its model. Your sign-in never does. See [Use AmpSync from Claude and Codex](docs/mcp.md).
+- **It talks to two places only:** your SharePoint tenant (to list and download the files you asked for) and GitHub (an optional once-a-day check for a newer release, which you can turn off in Settings). The browser link and the AI tools connection stay on this computer. It never installs updates by itself.
 
 ## Command line
 
@@ -93,6 +94,7 @@ Before it starts, `get` lists what will be downloaded, how much disk space that 
 | `ampsync sessions` | List stored sessions |
 | `ampsync purge [--yes]` | Delete every saved sign-in, the settings and all AmpSync app data (downloaded files are kept) |
 | `ampsync ls <url> [--depth N]` | List a remote folder |
+| `ampsync mcp [--standalone]` | Run the AI-assistant tool server on standard input and output. See [Use with AI assistants](#use-with-ai-assistants) |
 | `ampsync get <url> <dest> [options]` | Download. Options: `--include`, `--exclude`, `--parallel` (a fixed number of transfers; automatic when left out), `--limit`, `--redownload`, `--prune`, `--ignore-space`, `--yes`, `--json` |
 
 Running in Docker, Podman or another headless Linux container? See [Running ampsync in Docker](docs/docker.md) for signing in without a terminal.
@@ -101,6 +103,10 @@ Exit codes: `0` success, `1` error (this includes not enough disk space, and Ctr
 
 > [!TIP]
 > `--prune` deletes local files that no longer exist on SharePoint. Without it, AmpSync never deletes anything.
+
+## Use with AI assistants
+
+Claude Code, Claude Desktop and Codex can use AmpSync as a tool: you ask them to list or download a SharePoint link, and AmpSync does it on your computer. In **Settings, AI tools**, press **Connect** next to your assistant. Downloads show up in your queue like any other, and by default AmpSync asks you before an assistant-started download begins. Assistants can only save into folders you allow, can never delete files, and never see your sign-in. Setup, the tool list and troubleshooting are in [Use AmpSync from Claude and Codex](docs/mcp.md).
 
 ## FAQ
 

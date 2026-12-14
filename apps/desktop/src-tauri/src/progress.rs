@@ -198,7 +198,9 @@ impl Core {
             Some(ItemStatus::NeedsSpace) => Phase::DiskFull,
             Some(ItemStatus::Paused) if self.disk_full => Phase::DiskFull,
             Some(ItemStatus::Paused) => Phase::Paused,
-            Some(ItemStatus::Done | ItemStatus::Cancelled) => Phase::Idle,
+            Some(
+                ItemStatus::Done | ItemStatus::Cancelled | ItemStatus::AwaitingApproval | ItemStatus::Denied,
+            ) => Phase::Idle,
             Some(ItemStatus::Failed) => Phase::Failed,
         };
         // A new job starts from nothing.

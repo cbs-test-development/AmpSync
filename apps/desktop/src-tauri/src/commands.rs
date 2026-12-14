@@ -298,6 +298,7 @@ pub fn enqueue(app: AppHandle, state: State<'_, AppState>, req: EnqueueReq) -> C
         status: ItemStatus::Queued,
         error: None,
         summary: None,
+        origin: crate::queue::Origin::User,
     };
     Ok(state.queue.add(&app, item))
 }
@@ -400,7 +401,7 @@ pub struct SignInReq {
 }
 
 /// A sign-in needs only the tenant: accept a full folder link, or just the site address.
-fn host_and_url(text: &str) -> Result<(String, Url), Error> {
+pub(crate) fn host_and_url(text: &str) -> Result<(String, Url), Error> {
     if let Ok(parsed) = link::parse(text) {
         let url = start_url(&parsed);
         return Ok((parsed.host, url));
@@ -521,7 +522,16 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 
 #[tauri::command(rename_all = "snake_case")]
 pub fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> CmdResult<Settings> {
-    let settings = settings.sanitized();
+    let mut settings = settings.sanitized();
+    // The AI tools' settings change only through their own commands (the card, the approval
+    // prompt), never through a copy of the settings that may be out of date.
+    {
+        let current = state.settings();
+        settings.mcp_enabled = current.mcp_enabled;
+        settings.mcp_allowed_roots = current.mcp_allowed_roots;
+        settings.mcp_confirm_downloads = current.mcp_confirm_downloads;
+        settings.mcp_allow_anywhere = current.mcp_allow_anywhere;
+    }
     settings.save()?;
     *state.settings.write().unwrap_or_else(|p| p.into_inner()) = settings.clone();
     // The link's `enabled` and `nudge` follow the settings.

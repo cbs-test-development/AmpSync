@@ -29,6 +29,25 @@ pub enum Command {
     Get(GetArgs),
     /// Remove everything AmpSync stores: sign-ins, settings and app data (downloads are kept)
     Purge(PurgeArgs),
+    /// Run the MCP server on stdin/stdout so AI assistants can list and download SharePoint folders
+    #[cfg(feature = "mcp")]
+    #[command(after_help = "Register it with an assistant, for example:
+  claude mcp add ampsync -- ampsync mcp
+
+If the AmpSync desktop app is running with AI tools enabled, downloads go through its queue;
+otherwise they run inside this process.
+
+Environment:
+  AMPSYNC_SESSION_STORE=file  keep sign-ins in files instead of the OS keychain")]
+    Mcp(McpArgs),
+}
+
+#[cfg(feature = "mcp")]
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    /// Run the engine in this process even if the AmpSync desktop app is running
+    #[arg(long)]
+    pub standalone: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

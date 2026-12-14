@@ -32,6 +32,10 @@ AmpSync downloads large SharePoint Online folders to a local disk, file by file,
 | D25 | `Settings.splash: SplashMode` with `on` (default), `reduced`, `off`. The desktop implements the behaviour. | Startup animation is a preference. |
 | D26 | When the desktop needs an interactive sign-in (after the silent refresh fails) it asks how: `SignIn::obtain` emits `signin-choose { host }`, raises the main window, and waits for the `choose_sign_in(method, remember)` command (`method` null = cancel, which is `Error::Cancelled`). `Settings.sign_in_with: Option<SignInChoice>` (`window`, `edge`, `chrome`; absent = ask) is the remembered answer and skips the question. `signin-state` carries `choosing`, `window_open`, `browser_open`, `closed`. `pending_sign_in_choice` lets a late-loading page show the dialog; `cancel_sign_in` cancels the question, the window or the browser. | The in-app window can render black on managed computers; the user must be able to pick the browser method without hunting for the Sign-ins view. |
 | D27 | Browser link (opt-in). The user installs a small AmpSync extension in their own Edge or Chrome profile by hand (developer mode, Load unpacked). The extension shares only SharePoint sign-in cookies (FedAuth and rtFa) with AmpSync over native messaging. The browser starts a relay from AmpSync's own exe, which reaches the running app through a per-user named pipe (Linux: a 0600 Unix socket). AmpSync checks the host and cookie domains, keeps a pushed session only for sites it already has or has queued, and never reads browser profile files. The host is registered for the current user only, and unlink or Remove all data removes it. | Stops repeated sign-in prompts where IT expires SharePoint sessions often. The user installs the extension, so the browser's own controls stay in charge. No store listing and no machine-wide install. |
+| D28 | MCP server. A library crate `ampsync-mcp` (stdio) with two entry points: `ampsync-desktop --mcp` and `ampsync mcp`; no separate binary. The protocol layer is hand-written JSON-RPC 2.0 over stdio (newline-delimited messages, MCP revisions 2025-11-25, 2025-06-18 and 2025-03-26, tools only) with no MCP SDK dependency. Tools: read-only `list_sessions`, `check_session`, `list_folder` (output capped by `max_entries`, default 500, with a `truncated` flag), `plan_download`; and `start_download`, `job_status`, `wait_for_job` (at most 55 s), `list_jobs`, `pause_job`, `resume_job`, `cancel_job`, `sign_in`. Limits: `prune` and `redownload` are never exposed; at most 3 running jobs per MCP process; session cookies are never returned; file and folder names are data, and tool descriptions say they are untrusted. With the desktop app running the server uses its queue (D29); otherwise it runs the engine in process and its jobs end with the process (they resume next run, D7). | AI assistants can list and fetch SharePoint folders without any hosting or marketplace; everything stays on the user's computer. A hand-written protocol layer keeps the dependency surface small; only the tools subset of MCP is needed. |
+| D29 | Desktop bridge for the MCP server. NDJSON (one JSON object per line) over a per-user channel: Windows named pipe `\\.\pipe\ampsync-mcp-<first 16 hex of sha256(SID)>` with an ACL for the user's SID only, remote clients rejected and the first instance required to be ours (the same listener code as the browser link); Linux Unix socket `$XDG_RUNTIME_DIR/ampsync-mcp.sock`, else `<data dir>/mcp.sock`, mode 0600. The protocol lives in `ampsync-mcp::bridge` (the request and result structs are in that crate and the app depends on it, so no copy in core). Protocol version 1: the client sends `hello { protocol, client_version }` first; the app answers `{ protocol, app_version }`, or refuses a different protocol with code `protocol_mismatch` and the client falls back to in-process mode and says so on stderr. Each request is `{ id, call: { op, ... } }` with one `op` per backend method (`get_config`, `list_sessions`, `check_session`, `list_folder`, `plan_download`, `start_download`, `job_status`, `list_jobs`, `pause_job`, `resume_job`, `cancel_job`, `sign_in`, `wait_for_job`); each reply is `{ type: "reply", id, result: { ok } | { err: { code, message } } }`, and `wait_for_job` also gets unsolicited `{ type: "progress", id, snapshot }` (about 1 per second). Calls run concurrently and are matched by id. The frame limit is 8 MiB (the browser link's is 256 KiB) because a `list_folder` result can be large; a longer line closes the connection. If the connection drops, calls in flight fail with "AmpSync was closed; reopen it or retry." and the next call reconnects. The desktop listens only while `Settings.mcp_enabled` is on. Entry points: `ampsync-desktop --mcp` checks `mcp_enabled` first (off: standalone at once), tries the bridge, otherwise starts itself as `--tray` (detached, no console window) and retries for 10 s, otherwise runs standalone; `ampsync mcp` tries the bridge once without starting anything (`--standalone` skips it). `--tray` starts with the main window hidden; a second `--tray` launch does not raise the running app's window. | AI-started downloads appear in the app's queue and reuse its sign-in. No network port, so nothing outside the user's own session can reach it. |
+| D30 | Client registration (the "AI tools" card). Registered command is `<exe> --mcp`, where exe is `$APPIMAGE` when set, else the current executable. Status per client: `not_installed`, `not_connected`, `connected`, `needs_repair` (an entry exists but does not start this copy: moved, deleted, other arguments) and `manual` (Claude Code is installed but `claude` is not on PATH, so the card shows the command to copy). Claude Code: only through its own CLI (`claude mcp add --scope user ampsync -- <exe> --mcp`, `claude mcp remove --scope user ampsync`, remove first when repairing); `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) is never written, only read to see whether the top-level `mcpServers.ampsync` entry exists and where it points. Codex: `codex mcp add/remove ampsync` when the CLI is on PATH; otherwise a text edit of `~/.codex/config.toml` (or `$CODEX_HOME`) that only adds, replaces in place or removes the `[mcp_servers.ampsync]` table and its subtables (`toml_edit` is not available offline, so a small header scanner skips lookalike lines inside multi-line strings and arrays, keeps comments and line endings, and the result is re-parsed with `toml` to prove that nothing but that entry changed; a layout it cannot handle is refused). Claude Desktop: the `mcpServers.ampsync` key of `claude_desktop_config.json` (`%APPDATA%\Claude`, the Store build's package folder, or `~/.config/Claude`); serde_json `preserve_order` keeps every other key and its order, but the file is re-indented to two spaces; the card says to restart Claude Desktop. Every file edit saves the original once as `<file>.ampsync-bak` (an existing backup is never overwritten, so the user's own version survives repeated edits) and writes atomically (temp file and rename). CLIs run through an injectable `Runner` with no console window, no stdin and a 20 s timeout; their stderr goes to the card. On Windows `.exe`, `.cmd`, `.bat` and `.ps1` shims are found. Connecting the first client sets `mcp_enabled` and opens the bridge; disconnecting the last one clears it and closes the bridge (open connections end). `ai_settings_set` stores the allowed folders (absolute, existing, deduplicated; empty falls back as in D31, and the card says where) and the ask switch; `set_settings` never overwrites these three fields. The assistant's name: the MCP server reads `clientInfo.name` and `title` from `initialize`, maps them to a product name (Claude Code, Codex, Claude Desktop, "Claude" for the desktop app's agent mode; a trailing `-ampsync` is dropped; else the title or name as sent; else "An AI assistant") and sends it to the app with the additive bridge op `set_client` (protocol stays 1; an app that does not know the op answers an error that is ignored; the name is re-sent after a reconnect). The app keeps it per connection and uses it as `Origin::Ai { client }` and in the approval prompt. Unlink, Remove all data and `--purge` (the uninstaller) remove AmpSync's entries from all three, best effort, with errors listed in the purge report. | One click instead of hand-edited config, without risking files the clients own. |
+| D31 | Download safety for AI tools. `dest` must be absolute and lie under an allowed root: `Settings.mcp_allowed_roots`, else `default_dest`, else `<Downloads>/AmpSync` (`Settings::mcp_roots`). `Settings.mcp_confirm_downloads` (default on): with the desktop bridge, an AI-started download waits for the user's Allow or Deny in the app before it starts. `Settings.mcp_allow_anywhere` (default off) lifts the root restriction: `check_dest(dest, roots, allow_anywhere)` then accepts any absolute folder that is non-empty, has no NUL and no `..`, and is canonicalised as in D7, and refuses a drive or filesystem root and system folders (Windows: `%SystemRoot%`, `%windir%`, `%ProgramFiles%`, `%ProgramFiles(x86)%`, `%ProgramW6432%`, `%ProgramData%`; Linux: `/bin /boot /dev /etc /lib /lib64 /proc /sbin /sys /usr /var`), each with anything below it. The roots then only serve as suggestions in `get_config` (`allow_anywhere` is part of its result). Both backends read the setting live, so a change applies to the next call. The approval prompt still applies when it is on. Roots and both toggles are edited only in the app's settings, never by a tool. | A prompt-injected or mistaken AI cannot write anywhere on disk or start a large download unseen. |
 
 ## Layout
 
@@ -40,6 +44,7 @@ Cargo.toml                 workspace
 crates/
   ampsync-core/            all logic; no UI, no webview
   ampsync-cli/             `ampsync` binary (clap + indicatif)
+  ampsync-mcp/             MCP server library (hand-written JSON-RPC over stdio; D28 to D31)
 apps/
   desktop/                 Svelte 5 frontend (Vite)
   desktop/src-tauri/       `ampsync-desktop` crate (Tauri 2), workspace member
@@ -101,6 +106,70 @@ pub trait SignIn: Send + Sync {
 pub struct BrowserSignIn { pub kind: BrowserKind }
 pub struct PastedSignIn { pub cookie_header: String }
 ```
+
+Also in `auth` (shared by the CLI, the MCP server and the desktop):
+
+```rust
+pub enum StoreKind { Keychain, File }              // AMPSYNC_SESSION_STORE
+impl StoreKind { pub fn parse(value: &str) -> Result<Self, String>; pub fn from_env() -> Result<Self, String>; }
+pub fn default_store() -> Result<Box<dyn SessionStore>, Error>;   // keychain unless `file`; bad value = Error::State
+// auth::probe_url: where to probe a session (the site that holds the link, never the tenant root)
+pub fn probe_url::site_url_for(link: &ParsedLink) -> Url;
+pub fn probe_url::host_root(host: &str) -> Url;                   // `https://host/`, last resort
+```
+
+### `space` — disk-space policy (D21)
+
+Pure; wording and volume labels stay in the front ends.
+
+```rust
+pub const MARGIN: u64;            // 1 GiB kept free on top of the download
+pub const RECHECK_EVERY: Duration; // 15 s while waiting on a full disk
+pub const PROGRESS_STEP: u64;      // 1 GiB
+pub fn shortfall(needed: u64, free: u64) -> Option<u64>;
+pub struct NotEnoughSpace { pub needed: u64, pub free: u64, pub missing: u64 }
+pub fn check_before_start(needed: u64, free: &io::Result<u64>, ignore: bool) -> Result<(), NotEnoughSpace>;
+pub struct DiskWait; impl DiskWait { pub fn new(needed: u64, free_when_full: u64) -> Self; pub fn ready(&self, free_now: u64) -> bool; }
+```
+
+### `ipc` — per-user pipe names and socket paths (D27, D29)
+
+```rust
+pub fn pipe_name_for(user_identity: &str) -> String;   // \\.\pipe\ampsync-link-<hash> (re-exported by browser_link)
+pub fn mcp_pipe_name_for(sid: &str) -> String;         // \\.\pipe\ampsync-mcp-<first 16 hex of sha256(sid)>
+pub fn mcp_socket_path() -> PathBuf;                   // $XDG_RUNTIME_DIR/ampsync-mcp.sock, else <data>/mcp.sock
+pub fn mcp_socket_path_in(runtime_dir: Option<&Path>, data_dir: &Path) -> PathBuf;
+#[cfg(windows)] pub fn current_user_sid() -> io::Result<String>;   // cached; moved from the desktop
+```
+
+### `ai_clients` — registering with AI assistants (D30)
+
+```rust
+pub enum Client { ClaudeCode, Codex, ClaudeDesktop }            // ids "claude-code", "codex", "claude-desktop"
+pub enum Status { NotInstalled, NotConnected, Connected, NeedsRepair, Manual }
+pub struct ClientStatus { id, name, status, detail, manual_command: Option<String> }
+pub struct Env { home, claude_json, codex_config, desktop_dirs, path_dirs, pathext, exe }   // Env::from_system(exe), Env::rooted(home, exe)
+pub trait Runner { fn run(&self, program: &Path, args: &[String]) -> Result<Output, String>; }   // SystemRunner: no window, 20 s
+pub fn registered_exe() -> Option<PathBuf>;                      // $APPIMAGE, else current_exe
+pub fn status(env, client) -> ClientStatus;  pub fn status_all(env) -> Vec<ClientStatus>;      // read-only
+pub fn connect(env, runner, client) -> Result<ClientStatus, String>;     // also repairs
+pub fn disconnect(env, runner, client) -> Result<ClientStatus, String>;
+pub fn remove_all(env, runner) -> Vec<String>;                   // purge: best effort, returns problems
+pub fn edit_codex_toml(text, command: Option<&str>) -> Result<String, String>;     // add/replace/remove one table
+pub fn edit_desktop_json(text, command: Option<&str>) -> Result<String, String>;   // set/remove mcpServers.ampsync
+pub fn write_with_backup(path, old, new) -> Result<(), String>;  // <file>.ampsync-bak once, then tmp + rename
+```
+
+The desktop module `ai_clients.rs` adds the commands `ai_clients_status`, `ai_client_connect(id)`, `ai_client_disconnect(id)`, `ai_settings_get` and `ai_settings_set { allowed_roots?, confirm? }`.
+
+### `settings` additions (D28 to D31)
+
+`Settings` gains `mcp_enabled: bool` (default false), `mcp_allowed_roots: Vec<PathBuf>` (default
+empty, left out of the file when empty) and `mcp_confirm_downloads: bool` (default true), `mcp_allow_anywhere: bool` (default false), and
+`fn mcp_roots(&self) -> Vec<PathBuf>`: allowed roots, else `default_dest`, else `<Downloads>/AmpSync`.
+`engine::Event`, `Summary`, `FileFailure`, `VerifiedBy` and `autotune::LanesReason` also implement
+`Deserialize` with exactly the JSON shape they serialise to (`elapsed_ms`, `retry_after_ms` as
+milliseconds), so events can cross the bridge.
 
 ### `browser_link` — hand-over of the user's own browser session
 
@@ -298,6 +367,15 @@ The code in `crates/ampsync-core` is now the source of truth for exact types. Ad
 - Part files stay next to their target (`<name>.ampsync-part`, same volume, atomic rename). When a job ends without being cancelled, no part file is left in the folders it covers, except the part file of a failed download with recorded ranges (resumable; the next successful run removes it).
 - No state record for a file: plan treats a local file as `SkipUnchanged` when its size equals the remote size and its mtime equals the remote `modified` (within 2 s; the engine sets the mtime after the rename) and records it as `VerifiedBy::SizeAndMtime`. A copied or moved destination therefore skips everything.
 - `purge::purge_all() -> Result<PurgeReport, Error>` (for uninstall and "sign out of everything") deletes every keychain session and the host index, the config dir, the data dir (job state, `signin-profile`, `queue.json`, `update-check.json`) and the desktop WebView cache `<local data>/io.github.ampsync.desktop`. Best effort, symlinks are never followed, download destinations are never touched. `purge_with(&PurgeTargets, &dyn SessionStore)` takes injected locations for tests.
+
+## `ampsync-mcp`
+
+Library used by `ampsync mcp` (CLI feature `mcp`, on by default, independent of `webview`) and by `ampsync-desktop --mcp` and the desktop bridge server. Modules: `protocol` (JSON-RPC shapes, version negotiation), `server` (`serve(reader, writer, backend)`: one reader, one writer task, one task per request, `notifications/cancelled` aborts, progress notifications), `tools` (hand-written JSON Schemas, annotations, dispatch), `backend` (the `Backend` trait and its plain result structs), `standalone` (engine in process; `StandaloneConfig` injects store, settings, tuning, origin and sign-in for tests), `jobs` (rolling job snapshot), `safety` (`check_dest`, D31). The bridge (D29) is `bridge`: protocol v1 (`ToApp { id, call: Call }`, `FromApp::{Reply, Progress}`, `Outcome`), `encode_frame` / `read_frame` (8 MiB cap), `serve_connection(reader, writer, backend, app_version)` for the app's side and `BridgeBackend` (a `Backend` that forwards over a `Connector`; `IpcConnector` is the per-user pipe or socket) for the MCP process, with `connect_bridge(wait)` in the crate root.
+
+- `initialize` echoes the client's `protocolVersion` when it is one of `2025-11-25`, `2025-06-18`, `2025-03-26`, else answers with the newest. Other requests before it fail with -32600, except `ping`.
+- `tools/call` results carry `content` (a summary, then the data as JSON for clients that show only text), `structuredContent` and `isError`. Tool-level failures are `isError` results; unknown tools and bad arguments are -32602.
+- Standalone jobs: states `planning`, `running`, `paused`, `needs_sign_in`, `disk_full`, `finished`, `failed`, `cancelled`. `disk_full` resumes by itself through `space::DiskWait`; `needs_sign_in` resumes after `sign_in` succeeds for that host. At most 3 running jobs; two jobs never share a destination.
+- Desktop jobs (through the bridge): the job id is the queue item id. The desktop `AppBackend` (`apps/desktop/src-tauri/src/mcp_bridge.rs`) maps queue statuses onto the same states: `awaiting_approval` is `pending_approval`, `queued` and `preparing` are `planning`, `needs_space` is `disk_full`, `done` is `finished`, and `denied` is `denied` (a terminal state only the desktop reports). `list_folder` and `plan_download` reuse the standalone implementation fed with the app's session store and settings. `start_download` checks `dest` against `mcp_roots()` (D31; `dest` is the final folder, nothing is appended), plans (up to 40 s; a bigger folder is queued without an estimate), refuses a destination another unfinished job uses, allows at most 5 waiting approvals and 20 unfinished AI jobs, and enqueues an item with `origin: { kind: "ai", client }`. With `mcp_confirm_downloads` on (and something to download) the item is `AwaitingApproval`: the runner skips it, the app emits the Tauri event `ai-approval` and raises the window, and the commands `ai_approval_pending` and `ai_approval_answer(id, "allow" | "always" | "deny")` settle it (`always` also turns `mcp_confirm_downloads` off). `sign_in` runs the Sign-ins view's `auto` path in the background and answers `waiting_for_user`. Progress comes from the queue's job events, shown at most once a second. `wait_for_job` waits at most as long as asked. Queue files without `origin` load as `user`.
 
 ## `ampsync-cli`
 

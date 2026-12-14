@@ -8,6 +8,8 @@ mod commands;
 mod exit;
 mod get;
 mod human;
+#[cfg(feature = "mcp")]
+mod mcp;
 mod paths;
 mod progress;
 mod session_check;
@@ -37,6 +39,8 @@ async fn main() -> ExitCode {
         Command::Ls(a) => commands::ls(a).await,
         Command::Get(a) => get::get(a).await,
         Command::Purge(a) => commands::purge(a).await,
+        #[cfg(feature = "mcp")]
+        Command::Mcp(args) => mcp::run(args.standalone).await,
     };
     ExitCode::from(code)
 }

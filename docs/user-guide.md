@@ -15,6 +15,7 @@ This guide walks through a download from start to finish and explains what AmpSy
 - [Big files and the fill map](#big-files-and-the-fill-map)
 - [Progress on the taskbar and in the tray](#progress-on-the-taskbar-and-in-the-tray)
 - [Notifications](#notifications)
+- [AI tools](#ai-tools)
 - [Startup animation](#startup-animation)
 - [Settings explained](#settings-explained)
 - [Running from the command line](#running-from-the-command-line)
@@ -193,6 +194,17 @@ When it is on, you get a notification for exactly three things, and only while A
 
 Pausing, stopping a download yourself and other routine events never notify. Clicking a notification brings AmpSync to the front. Nothing is sent anywhere: notifications are drawn by your operating system on your own computer.
 
+## AI tools
+
+**Settings, AI tools** lets Claude Code, Claude Desktop and Codex on this computer list SharePoint folders and start downloads through AmpSync. It is off until you connect an assistant.
+
+- Each assistant AmpSync finds has a row with its status and a **Connect** button. When an entry points at an old copy of AmpSync (for example after you moved the portable `.exe`), the button is **Repair**; **Disconnect** removes AmpSync's entry. Claude Desktop needs a restart after connecting.
+- **Ask before AI downloads start** (on by default). When an assistant starts a download, AmpSync opens and shows who is asking, the folder, its size and where it goes. Choose **Allow**, **Allow, don't ask again** or **Deny**. Until you choose, the download waits in the queue; Escape closes the prompt and a **Review** button brings it back.
+- **Let AI tools save anywhere** (off by default). Off: an assistant can only download into the folders below. On: it can save to any folder on this computer except system folders (a drive root, Windows, Program Files and ProgramData, or system folders such as `/etc` and `/usr` on Linux). AmpSync still never deletes files, and the approval prompt still applies when it is on. If you turn the approval prompt off while this is on, the card warns you.
+- **Folders AI tools may save to.** An assistant can only download into these folders or folders inside them. Use **Add folder** to allow more. With none added, your default download folder is used, or `Downloads\AmpSync`. When **Let AI tools save anywhere** is on, these folders are only suggestions.
+
+Downloads an assistant starts appear in Transfers with an **AI** tag, and you can pause or cancel them like any other. Assistants see folder and file names, sizes and progress, never your sign-in, and they cannot delete anything. Setup by hand, the list of tools and troubleshooting are in [Use AmpSync from Claude and Codex](mcp.md).
+
 ## Startup animation
 
 When AmpSync opens it shows a short animation while it loads and checks your saved sign-ins. The line under the name tells you what it is really doing (checking sign-ins, how many downloads are waiting). It stays for at least three seconds and leaves as soon as AmpSync is ready, or after six seconds at most. Click or press any key to skip it.
@@ -221,6 +233,7 @@ Settings save automatically.
 | Remember passwords in the sign-in window | Off by default. |
 | Use the Windows work account (Windows) | Single sign-on with the account Windows is signed in with. On by default. |
 | Keep sign-ins fresh in the background | On by default. While a download runs, AmpSync renews the sign-in through a linked browser every 30 minutes. Needs the browser link. See [Stop signing in](#stop-signing-in-browser-link). |
+| AI tools | Connect Claude Code, Claude Desktop or Codex, choose whether to be asked first and which folders they may save to. See [AI tools](#ai-tools). |
 | Replay the walkthrough | Shows the first-run tour again. |
 | Remove all AmpSync data | Signs out everywhere and deletes AmpSync's settings, sign-ins and history, then restarts it fresh. Your downloaded files stay. See [Removing everything](#removing-everything). |
 

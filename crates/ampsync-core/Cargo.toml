@@ -31,6 +31,13 @@ url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+# The current user's SID (per-user pipe names).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -36,15 +36,32 @@ pub enum ItemStatus {
     Done,
     Failed,
     Cancelled,
+    /// An AI tool asked for this download and the user has not answered yet (D31). The runner
+    /// skips it until it is allowed.
+    AwaitingApproval,
+    /// The user said no to an AI-started download.
+    Denied,
 }
 
 impl ItemStatus {
     fn is_finished(self) -> bool {
         matches!(
             self,
-            ItemStatus::Done | ItemStatus::Failed | ItemStatus::Cancelled
+            ItemStatus::Done | ItemStatus::Failed | ItemStatus::Cancelled | ItemStatus::Denied
         )
     }
+}
+
+/// Who put a job in the queue (D29): the user, or an AI tool through the MCP bridge.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    /// Also what a queue file written before this field existed means.
+    #[default]
+    User,
+    Ai {
+        client: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +115,8 @@ pub struct QueueItem {
     pub error: Option<String>,
     #[serde(default)]
     pub summary: Option<SummaryLite>,
+    #[serde(default)]
+    pub origin: Origin,
 }
 
 /// What the frontend receives for a queue item: everything except the explicit file list
@@ -115,6 +134,7 @@ pub struct QueueItemView {
     pub status: ItemStatus,
     pub error: Option<String>,
     pub summary: Option<SummaryLite>,
+    pub origin: Origin,
 }
 
 /// `JobSpec` without `files`; `file_count` is the length of that list (absent when the job uses
@@ -151,6 +171,7 @@ impl QueueItem {
             status: self.status,
             error: self.error.clone(),
             summary: self.summary.clone(),
+            origin: self.origin.clone(),
         }
     }
 }
@@ -182,6 +203,14 @@ fn persist_fingerprint(items: &[QueueItem]) -> u64 {
     h.finish()
 }
 
+fn same_path(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 pub enum Ctl {
     Pause,
     Resume,
@@ -209,6 +238,8 @@ pub struct Queue {
     persist: Mutex<Option<u64>>,
     wake: Notify,
     gate: watch::Sender<bool>,
+    /// Bumped on every queue change and every observed job event; the MCP bridge waits on it.
+    changed: watch::Sender<u64>,
 }
 
 impl Queue {
@@ -221,7 +252,17 @@ impl Queue {
             persist: Mutex::new(None),
             wake: Notify::new(),
             gate: watch::channel(false).0,
+            changed: watch::channel(0).0,
         }
+    }
+
+    /// Ticks whenever the queue or a running job changes (for `wait_for_job`).
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    pub fn notify_changed(&self) {
+        self.changed.send_modify(|v| *v = v.wrapping_add(1));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -245,6 +286,89 @@ impl Queue {
     /// The queue as the frontend sees it (no file lists).
     pub fn snapshot(&self) -> Vec<QueueItemView> {
         self.lock().items.iter().map(QueueItem::view).collect()
+    }
+
+    /// One item as the frontend sees it.
+    pub fn view_of(&self, id: u64) -> Option<QueueItemView> {
+        self.lock().items.iter().find(|i| i.id == id).map(QueueItem::view)
+    }
+
+    /// The job the runner would take next. An item waiting for the user's approval is never it.
+    fn next_runnable(&self) -> Option<u64> {
+        self.lock()
+            .items
+            .iter()
+            .find(|i| i.status == ItemStatus::Queued)
+            .map(|i| i.id)
+    }
+
+    /// The unfinished job that already uses `dest` (compared the way D7 keys a destination).
+    pub fn job_using(&self, dest: &Path) -> Option<u64> {
+        let key = ampsync_core::appdirs::canonical_dest(dest);
+        self.lock()
+            .items
+            .iter()
+            .filter(|i| !i.status.is_finished())
+            .find(|i| same_path(&ampsync_core::appdirs::canonical_dest(&i.spec.dest), &key))
+            .map(|i| i.id)
+    }
+
+    /// Items an AI tool started that have not ended, and those still waiting for an answer.
+    pub fn ai_counts(&self) -> (usize, usize) {
+        let g = self.lock();
+        let open = g
+            .items
+            .iter()
+            .filter(|i| matches!(i.origin, Origin::Ai { .. }) && !i.status.is_finished())
+            .count();
+        let waiting = g
+            .items
+            .iter()
+            .filter(|i| i.status == ItemStatus::AwaitingApproval)
+            .count();
+        (open, waiting)
+    }
+
+    /// Move `id` from status `from` to `to`, if it is in `from`. Returns whether it moved.
+    fn transition(&self, id: u64, from: ItemStatus, to: ItemStatus) -> bool {
+        let mut g = self.lock();
+        match g.items.iter_mut().find(|i| i.id == id && i.status == from) {
+            Some(it) => {
+                it.status = to;
+                it.error = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The user allowed an AI-started download: it joins the line. False if it was not waiting.
+    pub fn approve(&self, app: &AppHandle, id: u64) -> bool {
+        let moved = self.transition(id, ItemStatus::AwaitingApproval, ItemStatus::Queued);
+        if moved {
+            self.publish(app);
+            self.wake.notify_one();
+        }
+        moved
+    }
+
+    /// The user denied an AI-started download. False if it was not waiting.
+    pub fn deny(&self, app: &AppHandle, id: u64) -> bool {
+        let moved = self.transition(id, ItemStatus::AwaitingApproval, ItemStatus::Denied);
+        if moved {
+            self.publish(app);
+        }
+        moved
+    }
+
+    /// Items waiting for the user's answer, oldest first.
+    pub fn awaiting_approval(&self) -> Vec<QueueItemView> {
+        self.lock()
+            .items
+            .iter()
+            .filter(|i| i.status == ItemStatus::AwaitingApproval)
+            .map(QueueItem::view)
+            .collect()
     }
 
     /// Just the status (cheap: `item` copies the whole file list).
@@ -348,6 +472,7 @@ impl Queue {
             }
             let _ = app.emit("queue-changed", &views);
         }
+        self.notify_changed();
         // Taskbar and tray follow the running job (after the persist lock is released).
         crate::progress::sync(app);
     }
@@ -363,18 +488,30 @@ impl Queue {
         self.publish(app);
     }
 
-    pub fn add(&self, app: &AppHandle, mut item: QueueItem) -> u64 {
+    pub fn add(&self, app: &AppHandle, item: QueueItem) -> u64 {
+        self.add_as(app, item, false)
+    }
+
+    /// Like [`Queue::add`]; with `awaiting_approval` the item waits for the user's answer instead
+    /// of joining the line (D31).
+    pub fn add_as(&self, app: &AppHandle, mut item: QueueItem, awaiting_approval: bool) -> u64 {
         let id = {
             let mut g = self.lock();
             let id = g.next_id;
             g.next_id += 1;
             item.id = id;
-            item.status = ItemStatus::Queued;
+            item.status = if awaiting_approval {
+                ItemStatus::AwaitingApproval
+            } else {
+                ItemStatus::Queued
+            };
             g.items.push(item);
             id
         };
         self.publish(app);
-        self.wake.notify_one();
+        if !awaiting_approval {
+            self.wake.notify_one();
+        }
         id
     }
 
@@ -434,6 +571,14 @@ impl Queue {
             if let Some(c) = g.current.as_ref().filter(|c| c.id == id) {
                 let _ = c.tx.send(Ctl::Cancel);
                 false
+            } else if let Some(it) = g
+                .items
+                .iter_mut()
+                .find(|i| i.id == id && i.status == ItemStatus::AwaitingApproval)
+            {
+                // Kept (not removed) so the AI that asked can still read the outcome.
+                it.status = ItemStatus::Cancelled;
+                true
             } else {
                 let before = g.items.len();
                 g.items
@@ -448,7 +593,10 @@ impl Queue {
 
     /// Put a finished or failed job back in line (a rerun resumes and skips what is saved).
     pub fn retry(&self, app: &AppHandle, id: u64) {
-        let ok = self.status_of(id).is_some_and(ItemStatus::is_finished);
+        // A denied AI download stays denied: only the AI tool asking again can start a new one.
+        let ok = self
+            .status_of(id)
+            .is_some_and(|s| s.is_finished() && s != ItemStatus::Denied);
         if ok {
             {
                 let mut g = self.lock();
@@ -616,14 +764,7 @@ pub fn spawn_runner(app: AppHandle) {
         let mut gate = state.queue.gate.subscribe();
         let _ = gate.wait_for(|open| *open).await;
         loop {
-            let next = state
-                .queue
-                .lock()
-                .items
-                .iter()
-                .find(|i| i.status == ItemStatus::Queued)
-                .map(|i| i.id);
-            match next {
+            match state.queue.next_runnable() {
                 Some(id) => run_item(&app, id).await,
                 None => state.queue.wake.notified().await,
             }
@@ -769,6 +910,7 @@ async fn run_item_inner(
                 ev = events.recv() => match ev {
                     Ok(ev) => {
                         let _ = app.emit("job-event", JobEvent { job_id: id, event: ev.clone() });
+                        crate::mcp_bridge::observe(app, id, &ev);
                         crate::progress::on_event(app, &ev);
                         match &ev {
                             Event::DiskFull { .. } => {
@@ -928,6 +1070,7 @@ mod tests {
             status: ItemStatus::Queued,
             error: None,
             summary: None,
+            origin: Origin::User,
         }
     }
 
@@ -1089,6 +1232,109 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&ItemStatus::NeedsSpace).unwrap(),
             "\"needs_space\""
+        );
+    }
+
+    fn ai_item(id: u64, title: &str) -> QueueItem {
+        let mut it = item(id, title);
+        it.origin = Origin::Ai {
+            client: "Claude".into(),
+        };
+        it.status = ItemStatus::AwaitingApproval;
+        it
+    }
+
+    #[test]
+    fn the_runner_skips_items_awaiting_approval() {
+        let q = Queue::new();
+        {
+            let mut g = q.lock();
+            g.items.push(ai_item(1, "waits"));
+            g.items.push(item(2, "user job"));
+        }
+        // The user's job is next even though the AI one is first in line.
+        assert_eq!(q.next_runnable(), Some(2));
+        q.lock().items.retain(|i| i.id != 2);
+        assert_eq!(q.next_runnable(), None);
+    }
+
+    #[test]
+    fn allow_queues_the_item_and_deny_ends_it() {
+        let q = Queue::new();
+        {
+            let mut g = q.lock();
+            g.items.push(ai_item(1, "a"));
+            g.items.push(ai_item(2, "b"));
+        }
+        assert_eq!(q.awaiting_approval().len(), 2);
+        assert!(q.transition(1, ItemStatus::AwaitingApproval, ItemStatus::Queued));
+        assert_eq!(q.next_runnable(), Some(1));
+        assert!(q.transition(2, ItemStatus::AwaitingApproval, ItemStatus::Denied));
+        assert_eq!(q.status_of(2), Some(ItemStatus::Denied));
+        // Answered items cannot be answered again, and a denied one never reaches the runner.
+        assert!(!q.transition(1, ItemStatus::AwaitingApproval, ItemStatus::Denied));
+        assert!(!q.transition(2, ItemStatus::AwaitingApproval, ItemStatus::Queued));
+        q.lock().items.retain(|i| i.id != 1);
+        assert_eq!(q.next_runnable(), None);
+        assert!(q.awaiting_approval().is_empty());
+    }
+
+    #[test]
+    fn counts_and_destination_checks_see_ai_items() {
+        let q = Queue::new();
+        {
+            let mut g = q.lock();
+            g.items.push(ai_item(1, "a"));
+            let mut done = ai_item(2, "b");
+            done.status = ItemStatus::Denied;
+            g.items.push(done);
+        }
+        assert_eq!(q.ai_counts(), (1, 1));
+        assert_eq!(q.job_using(Path::new("dest")), Some(1));
+        assert_eq!(q.job_using(Path::new("elsewhere")), None);
+    }
+
+    #[test]
+    fn a_denied_item_counts_as_finished_but_has_its_own_status_name() {
+        assert!(ItemStatus::Denied.is_finished());
+        assert!(!ItemStatus::AwaitingApproval.is_finished());
+        assert_eq!(
+            serde_json::to_string(&ItemStatus::AwaitingApproval).unwrap(),
+            "\"awaiting_approval\""
+        );
+    }
+
+    #[test]
+    fn queue_files_without_origin_load_as_user_jobs() {
+        let dir = temp_dir("origin");
+        let path = dir.join("queue.json");
+        // A queue.json written by a version that had no `origin` field.
+        let mut value = serde_json::to_value(vec![item(1, "old")]).unwrap();
+        value[0].as_object_mut().unwrap().remove("origin");
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let q = Queue::new();
+        q.restore(&path);
+        assert_eq!(q.snapshot()[0].origin, Origin::User);
+    }
+
+    #[test]
+    fn origin_round_trips_and_waiting_items_survive_a_restart() {
+        let dir = temp_dir("origin-rt");
+        let path = dir.join("queue.json");
+        save_queue(&path, &[ai_item(1, "a")]).unwrap();
+        let q = Queue::new();
+        q.restore(&path);
+        let v = &q.snapshot()[0];
+        assert_eq!(v.status, ItemStatus::AwaitingApproval);
+        assert_eq!(
+            v.origin,
+            Origin::Ai {
+                client: "Claude".into()
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&v.origin).unwrap(),
+            serde_json::json!({"kind": "ai", "client": "Claude"})
         );
     }
 

@@ -32,6 +32,13 @@ export interface Settings {
   renew_in_background: boolean;
   /** RFC 3339; the "link your browser" nudge stays away for 14 days after this. */
   link_nudge_dismissed_at?: string | null;
+  /** AI tools are switched on (set by connecting the first assistant, cleared by disconnecting the last). */
+  mcp_enabled?: boolean;
+  /** Folders AI tools may save to; empty means the default folder. Edited through `ai_settings_set`. */
+  mcp_allowed_roots?: string[];
+  mcp_allow_anywhere?: boolean;
+  /** Ask before an AI-started download begins. */
+  mcp_confirm_downloads?: boolean;
 }
 
 export type ItemStatus =
@@ -44,7 +51,31 @@ export type ItemStatus =
   | "needs_space"
   | "done"
   | "failed"
-  | "cancelled";
+  | "cancelled"
+  /** An AI tool asked for this download and the user has not answered yet (`ai-approval`). */
+  | "awaiting_approval"
+  /** The user denied an AI-started download. */
+  | "denied";
+
+/** Who put a download in the queue: the user, or an AI tool through the MCP bridge. */
+export type Origin = { kind: "user" } | { kind: "ai"; client: string };
+
+/** An AI-started download waiting for Allow / Allow and don't ask again / Deny (`ai-approval`). */
+export interface ApprovalRequest {
+  id: number;
+  title: string;
+  host: string;
+  source: string;
+  dest: string;
+  est_files: number;
+  est_bytes: number;
+  /** Free space on the destination drive, when it could be read. */
+  free_bytes: number | null;
+  /** The asking tool. */
+  client: string;
+}
+
+export type ApprovalDecision = "allow" | "always" | "deny";
 
 export interface JobSpec {
   source: string;
@@ -79,6 +110,8 @@ export interface QueueItem {
   status: ItemStatus;
   error?: string | null;
   summary?: SummaryLite | null;
+  /** Absent in views from before AI tools existed; read as `{ kind: "user" }`. */
+  origin?: Origin;
 }
 
 export type EngineEvent =
@@ -247,4 +280,28 @@ export interface LinkStatus {
 export interface LinkTestResult {
   ok: boolean;
   message: string;
+}
+
+/** How a client stands (the `ai_clients_status` command). */
+export type AiClientState = "not_installed" | "not_connected" | "connected" | "needs_repair" | "manual";
+
+export interface AiClientStatus {
+  id: "claude-code" | "codex" | "claude-desktop";
+  name: string;
+  status: AiClientState;
+  /** Why, in plain words (what the entry points to). May be empty. */
+  detail: string;
+  /** A command to run by hand, when AmpSync cannot (`claude` not on PATH). */
+  manual_command: string | null;
+}
+
+/** The AI-related settings as the card shows them. */
+export interface AiSettings {
+  /** What the user chose; empty means the default applies. */
+  allowed_roots: string[];
+  /** The folders in force. */
+  effective_roots: string[];
+  confirm: boolean;
+  /** AI tools may save to any folder except system folders. */
+  allow_anywhere: boolean;
 }

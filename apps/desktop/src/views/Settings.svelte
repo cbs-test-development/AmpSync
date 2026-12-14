@@ -4,6 +4,21 @@
   import { api, toCmdError } from "../core/api";
   import { browserName } from "../core/signin";
   import type { CloseBehavior, SplashMode } from "../core/types";
+  import {
+    buttonsFor,
+    connectedMessage,
+    rootsHint,
+    rootsText,
+    anywhereWarning,
+    rowText,
+    showsCommand,
+    statusLook,
+    summary,
+    withRoot,
+    withoutRoot,
+    type ClientAction,
+  } from "../core/aiclients";
+  import type { AiClientStatus, AiSettings } from "../core/types";
 
   const MB = 1024 * 1024;
   const caps = [
@@ -91,6 +106,114 @@
   const linked = $derived(link?.enabled === true);
 
   const isWindows = $derived(app.info?.os === "windows");
+
+  // ----- AI tools (D28 to D31) -----
+  let aiClients = $state<AiClientStatus[] | null>(null);
+  let aiSettings = $state<AiSettings | null>(null);
+  let aiBusy = $state<string | null>(null);
+  let aiErrors = $state<Record<string, string>>({});
+
+  async function loadAi() {
+    try {
+      [aiClients, aiSettings] = await Promise.all([api.aiClientsStatus(), api.aiSettingsGet()]);
+    } catch (e) {
+      app.toast(toCmdError(e).message);
+    }
+  }
+
+  // The settings page stays mounted while hidden: look again whenever it is opened, since the
+  // user may have installed or set up a client in the meantime.
+  $effect(() => {
+    if (app.view === "settings") void loadAi();
+  });
+
+  async function clientAction(c: AiClientStatus, action: ClientAction) {
+    aiErrors = { ...aiErrors, [c.id]: "" };
+    if (action === "recheck") {
+      aiBusy = c.id;
+      await loadAi();
+      aiBusy = null;
+      const now = aiClients?.find((x) => x.id === c.id);
+      if (now && now.status === c.status) app.toast(now.manual_command ? "Still can't find claude. Run the command above, then check again." : "Nothing has changed.");
+      return;
+    }
+    aiBusy = c.id;
+    try {
+      const updated = action === "connect" ? await api.aiClientConnect(c.id) : await api.aiClientDisconnect(c.id);
+      app.toast(action === "connect" ? connectedMessage(updated) : `${updated.name} disconnected`);
+    } catch (e) {
+      aiErrors = { ...aiErrors, [c.id]: toCmdError(e).message };
+    } finally {
+      aiBusy = null;
+      await loadAi();
+      // Connecting the first client or disconnecting the last one switches AI tools on or off.
+      try {
+        app.settings = await api.getSettings();
+      } catch {
+        /* the card does not depend on it */
+      }
+    }
+  }
+
+  async function copyCommand(c: AiClientStatus) {
+    if (!c.manual_command) return;
+    try {
+      await navigator.clipboard.writeText(c.manual_command);
+      app.toast("Command copied");
+    } catch {
+      const code = document.getElementById(`ai-cmd-${c.id}`);
+      if (code) {
+        const r = document.createRange();
+        r.selectNodeContents(code);
+        getSelection()?.removeAllRanges();
+        getSelection()?.addRange(r);
+      }
+      app.toast("Selected. Press Ctrl+C to copy");
+    }
+  }
+
+  async function setConfirm(on: boolean) {
+    try {
+      aiSettings = await api.aiSettingsSet({ confirm: on });
+      app.settings = await api.getSettings();
+    } catch (e) {
+      app.toast(toCmdError(e).message);
+      await loadAi();
+    }
+  }
+
+  async function setAnywhere(on: boolean) {
+    try {
+      aiSettings = await api.aiSettingsSet({ allow_anywhere: on });
+      app.settings = await api.getSettings();
+    } catch (e) {
+      app.toast(toCmdError(e).message);
+      await loadAi();
+    }
+  }
+
+  async function saveRoots(roots: string[]) {
+    try {
+      aiSettings = await api.aiSettingsSet({ allowed_roots: roots });
+      app.settings = await api.getSettings();
+    } catch (e) {
+      app.toast(toCmdError(e).message);
+    }
+  }
+
+  async function addRoot() {
+    try {
+      const start = aiSettings?.allowed_roots[0] ?? aiSettings?.effective_roots[0] ?? s?.default_dest ?? undefined;
+      const picked = await openDialog({ directory: true, multiple: false, defaultPath: start });
+      if (typeof picked === "string") await saveRoots(withRoot(aiSettings?.allowed_roots ?? [], picked));
+    } catch (e) {
+      app.toast(toCmdError(e).message);
+    }
+  }
+
+  const aiRoots = $derived(aiSettings?.allowed_roots ?? []);
+  const aiHint = $derived(aiSettings ? rootsHint(aiSettings.allowed_roots, aiSettings.effective_roots, aiSettings.allow_anywhere) : "");
+  const aiWarn = $derived(aiSettings ? anywhereWarning(aiSettings.allow_anywhere, aiSettings.confirm) : null);
 </script>
 
 {#if s}
@@ -161,6 +284,71 @@
     </div>
   </div>
 
+  <div class="panel ai">
+    <div class="panel-h"><span class="label">AI tools<span class="new">new</span></span><span class="meta">{summary(aiClients)}</span></div>
+    <div class="intro">Let <strong>Claude</strong> and <strong>Codex</strong> on this computer list SharePoint folders and start downloads through AmpSync. Everything runs here: the AI app starts AmpSync on your machine, and downloads appear in your queue like any other.</div>
+    {#if aiClients}
+      {#each aiClients as c (c.id)}
+        {@const look = statusLook(c.status)}
+        <div class="toggle">
+          <div>
+            <strong>{c.name}</strong>
+            <p>{rowText(c)}</p>
+            {#if showsCommand(c)}
+              <div class="cmd"><code id="ai-cmd-{c.id}">{c.manual_command}</code><button type="button" class="btn" onclick={() => copyCommand(c)}>Copy</button></div>
+            {:else if c.status === "needs_repair" && c.detail}
+              <p class="path">{c.detail}</p>
+            {/if}
+            {#if aiErrors[c.id]}<p class="err" role="alert">{aiErrors[c.id]}</p>{/if}
+          </div>
+          <span class="act">
+            <span class="state {look.cls}">{aiBusy === c.id ? "working…" : look.text}</span>
+            {#each buttonsFor(c) as b}
+              <button type="button" class="btn {b.look === 'plain' ? '' : b.look}" disabled={aiBusy !== null} onclick={() => clientAction(c, b.action)}>{b.label}</button>
+            {/each}
+          </span>
+        </div>
+      {/each}
+    {:else}
+      <div class="toggle"><p>Looking for Claude Code, Codex and Claude Desktop…</p></div>
+    {/if}
+
+    <div class="toggle">
+      <div>
+        <strong>Ask before AI downloads start</strong>
+        <p>AmpSync opens and shows what the AI wants to download, how big it is and where it goes. Nothing starts until you choose Allow.</p>
+      </div>
+      <span class="switch"><input type="checkbox" aria-label="Ask before AI downloads start" checked={aiSettings?.confirm ?? true} disabled={!aiSettings} onchange={(e) => setConfirm(e.currentTarget.checked)} /><i></i></span>
+    </div>
+
+    <div class="toggle">
+      <div>
+        <strong>Let AI tools save anywhere</strong>
+        <p>Off: only the folders below. On: any folder on this computer except system folders. AmpSync still never deletes files, and the approval prompt still applies when it is on.</p>
+        {#if aiWarn}<p class="s-bad">{aiWarn}</p>{/if}
+      </div>
+      <span class="switch"><input type="checkbox" aria-label="Let AI tools save anywhere" checked={aiSettings?.allow_anywhere ?? false} disabled={!aiSettings} onchange={(e) => setAnywhere(e.currentTarget.checked)} /><i></i></span>
+    </div>
+
+    <div class="toggle">
+      <div>
+        <strong>Folders AI tools may save to</strong>
+        <p>{rootsText(aiSettings?.allow_anywhere ?? false)}</p>
+        <div class="roots">
+          {#each aiRoots as r, i}
+            <div class="root"><span>{r}</span><button type="button" class="x" aria-label="Remove {r}" onclick={() => saveRoots(withoutRoot(aiRoots, i))}>Remove</button></div>
+          {/each}
+          {#if aiHint}<p class="hint">{aiHint}</p>{/if}
+        </div>
+      </div>
+      <span class="act"><button type="button" class="btn" disabled={!aiSettings} onclick={addRoot}>Add folder</button></span>
+    </div>
+
+    <div class="note">
+      What the AI app sees: folder and file names, sizes and download progress. It never sees your sign-in. AmpSync stays download-only: AI tools cannot delete files on SharePoint or on this computer.
+    </div>
+  </div>
+
   <div class="panel">
     <div class="toggle">
       <div><strong>Notify when downloads finish</strong><p>A notification when a download finishes, stops with an error, or needs you to sign in, shown only while AmpSync's window is in the background.</p></div>
@@ -218,6 +406,19 @@
 
 <style>
   .signing { border-color: var(--signal); }
+  .ai { border-color: var(--signal); }
+  .intro { padding: 12px 14px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); max-width: 78ch; }
+  .intro strong { color: var(--fg); font-weight: 500; }
+  .cmd { margin-top: 8px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+  .cmd code { display: block; font: 12px var(--f-mono); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 7px 10px; overflow-x: auto; white-space: nowrap; }
+  .path { font: 12px var(--f-mono); color: var(--muted); overflow-wrap: anywhere; }
+  .err { color: var(--crit); }
+  .roots { display: grid; gap: 6px; margin-top: 8px; }
+  .root { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 5px 6px 5px 10px; }
+  .root span { font: 12px var(--f-mono); overflow-wrap: anywhere; }
+  .root .x { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 2px 6px; font-size: 13px; }
+  .root .x:hover { color: var(--crit); }
+  .note { padding: 10px 14px; font-size: 12px; color: var(--muted); background: var(--panel); border-top: 1px solid var(--line); }
   .act { display: flex; gap: 12px; align-items: center; flex: none; }
   .new {
     font: 600 10px/1 var(--f-display); letter-spacing: .08em; text-transform: uppercase; color: var(--signal-ink);

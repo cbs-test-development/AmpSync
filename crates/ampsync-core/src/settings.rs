@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
+use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -132,6 +132,21 @@ pub struct Settings {
         with = "time::serde::rfc3339::option"
     )]
     pub link_nudge_dismissed_at: Option<OffsetDateTime>,
+
+    // --- MCP server (D28 to D31) ---
+    /// The desktop listens for AI tools (the MCP bridge). Turned on when the first client is
+    /// connected. Default off.
+    pub mcp_enabled: bool,
+    /// Folders AI tools may download into. Empty means [`Settings::mcp_roots`] picks the default
+    /// destination, else `<Downloads>/AmpSync`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp_allowed_roots: Vec<PathBuf>,
+    /// Ask before a download requested by an AI tool starts. Default on.
+    pub mcp_confirm_downloads: bool,
+    /// Let AI tools save to any folder except system folders, not only `mcp_allowed_roots`.
+    /// Default off.
+    #[serde(default)]
+    pub mcp_allow_anywhere: bool,
 }
 
 impl Default for Settings {
@@ -155,6 +170,10 @@ impl Default for Settings {
             browser_link: false,
             renew_in_background: true,
             link_nudge_dismissed_at: None,
+            mcp_enabled: false,
+            mcp_allowed_roots: Vec::new(),
+            mcp_confirm_downloads: true,
+            mcp_allow_anywhere: false,
         }
     }
 }
@@ -172,6 +191,22 @@ impl Settings {
             self.bandwidth_limit = None;
         }
         self
+    }
+
+    /// The folders AI tools may download into (D31): `mcp_allowed_roots` when set, else
+    /// `default_dest`, else `<Downloads>/AmpSync`. Empty only when the OS reports no Downloads
+    /// folder and nothing is configured.
+    pub fn mcp_roots(&self) -> Vec<PathBuf> {
+        if !self.mcp_allowed_roots.is_empty() {
+            return self.mcp_allowed_roots.clone();
+        }
+        if let Some(d) = &self.default_dest {
+            return vec![d.clone()];
+        }
+        UserDirs::new()
+            .and_then(|u| u.download_dir().map(|d| d.join("AmpSync")))
+            .into_iter()
+            .collect()
     }
 
     /// `<per-user config dir>/AmpSync/settings.toml`, or `None` if the OS reports no home directory.
@@ -239,6 +274,59 @@ mod tests {
         assert!(s.auto_tune);
         assert_eq!(s.notify_on_finish, None);
         assert_eq!(s.splash, SplashMode::On);
+    }
+
+    #[test]
+    fn old_files_get_mcp_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "parallel_files = 4
+tour_seen = true
+",
+        )
+        .unwrap();
+        let s = Settings::load_from(&path).unwrap();
+        assert!(!s.mcp_enabled);
+        assert!(s.mcp_allowed_roots.is_empty());
+        assert!(s.mcp_confirm_downloads);
+        assert!(!s.mcp_allow_anywhere);
+        // Empty roots are left out of the saved file.
+        s.save_to(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("mcp_allowed_roots"), "{text}");
+        assert!(text.contains("mcp_confirm_downloads = true"), "{text}");
+    }
+
+    #[test]
+    fn allow_anywhere_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.toml");
+        let s = Settings {
+            mcp_allow_anywhere: true,
+            ..Settings::default()
+        };
+        s.save_to(&path).unwrap();
+        assert!(Settings::load_from(&path).unwrap().mcp_allow_anywhere);
+    }
+
+    #[test]
+    fn mcp_roots_fall_back_in_order() {
+        let mut s = Settings::default();
+        let fallback = s.mcp_roots();
+        assert!(fallback.iter().all(|p| p.ends_with("AmpSync")), "{fallback:?}");
+        s.default_dest = Some(PathBuf::from("/data/in"));
+        assert_eq!(s.mcp_roots(), vec![PathBuf::from("/data/in")]);
+        s.mcp_allowed_roots = vec![PathBuf::from("/a"), PathBuf::from("/b")];
+        assert_eq!(s.mcp_roots(), vec![PathBuf::from("/a"), PathBuf::from("/b")]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.toml");
+        s.save_to(&path).unwrap();
+        assert_eq!(
+            Settings::load_from(&path).unwrap().mcp_allowed_roots,
+            s.mcp_allowed_roots
+        );
     }
 
     #[test]

@@ -1,32 +1,14 @@
-//! Disk space: the check before a download starts (D21) and the wait when the disk fills up
-//! during one.
-//!
-//! The decisions are pure functions so they can be tested without a disk or a SharePoint.
+//! Disk space wording for the CLI. The policy (margin, shortfall, the disk-full wait) lives in
+//! `ampsync_core::space`; this module words it and names volumes.
 
 use std::io;
 use std::path::Path;
-use std::time::Duration;
 
 use crate::exit::{self, Failure};
 use crate::human;
+use ampsync_core::space;
 
-/// Space to keep free on top of what the download needs (1 GiB), so the volume is not left at
-/// zero and other programs keep working.
-pub const MARGIN: u64 = 1 << 30;
-
-/// While waiting on a full disk: free space is looked at this often.
-pub const RECHECK_EVERY: Duration = Duration::from_secs(15);
-
-/// While waiting on a full disk: this much more free space than at the moment the disk filled up
-/// is enough to try again, even if the whole download would still not fit.
-pub const PROGRESS_STEP: u64 = 1 << 30;
-
-/// Whether `needed` bytes (plus the margin) fit into `free`; otherwise how many more bytes have
-/// to be freed.
-pub fn shortfall(needed: u64, free: u64) -> Option<u64> {
-    let want = needed.saturating_add(MARGIN);
-    want.checked_sub(free).filter(|s| *s > 0)
-}
+pub use ampsync_core::space::{DiskWait, RECHECK_EVERY};
 
 /// The refusal printed when the download does not fit:
 /// `Not enough space on D:. Needs 31.2 GiB, 24.9 GiB free. Free up 7.3 GiB or choose another folder.`
@@ -60,28 +42,15 @@ pub fn summary_line(volume: &str, needed: u64, free: Option<u64>, ignored: bool)
     line
 }
 
-/// The check before the download starts. `free` is the result of asking the OS; when it cannot
-/// say, the download is allowed (a failed lookup must not block a working disk) and the real
-/// "disk full" handling still applies. `needed == 0` always passes.
+/// The check before the download starts (policy in `ampsync_core::space`), as a CLI failure.
 pub fn check_before_start(
     volume: &str,
     needed: u64,
     free: &io::Result<u64>,
     ignore: bool,
 ) -> Result<(), Failure> {
-    if ignore || needed == 0 {
-        return Ok(());
-    }
-    let Ok(free) = free else {
-        return Ok(());
-    };
-    match shortfall(needed, *free) {
-        None => Ok(()),
-        Some(missing) => Err(Failure::new(
-            refusal_message(volume, needed, *free, missing),
-            exit::ERROR,
-        )),
-    }
+    space::check_before_start(needed, free, ignore)
+        .map_err(|e| Failure::new(refusal_message(volume, e.needed, e.free, e.missing), exit::ERROR))
 }
 
 /// The line shown when the disk fills up while downloading.
@@ -100,38 +69,6 @@ pub fn disk_full_line(volume: &str, needed: u64, free: u64, can_press_enter: boo
         human::bytes(free),
         human::bytes(needed)
     )
-}
-
-/// What to do about a disk that filled up: remembers the numbers from the `disk_full` event and
-/// decides, from the free space seen later, when trying again makes sense.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DiskWait {
-    needed: u64,
-    free_when_full: u64,
-}
-
-impl DiskWait {
-    pub fn new(needed: u64, free_when_full: u64) -> Self {
-        DiskWait {
-            needed,
-            free_when_full,
-        }
-    }
-
-    /// True when a retry is worth it:
-    /// - everything that is left fits now (needed plus the margin) and free space has grown
-    ///   since the disk filled up, or
-    /// - at least [`PROGRESS_STEP`] more is free than when it filled up: enough to make real
-    ///   progress, after which the job simply pauses again if the disk fills a second time.
-    ///
-    /// Free space that has not grown at all never triggers a retry on its own (some volumes
-    /// report free space but still refuse writes, for example under a quota, and retrying every
-    /// few seconds would achieve nothing); pressing Enter forces a retry.
-    pub fn ready(&self, free_now: u64) -> bool {
-        let grown = free_now.saturating_sub(self.free_when_full);
-        let all_fits = free_now >= self.needed.saturating_add(MARGIN);
-        (all_fits && grown > 0) || grown >= PROGRESS_STEP
-    }
 }
 
 /// A short name for the disk that holds `dest`: the drive letter on Windows (`D:`), the mount
@@ -222,18 +159,9 @@ fn unescape_mount(field: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ampsync_core::space::shortfall;
 
     const GIB: u64 = 1 << 30;
-
-    #[test]
-    fn fits_with_the_margin() {
-        assert_eq!(shortfall(10 * GIB, 11 * GIB), None);
-        assert_eq!(shortfall(10 * GIB, 12 * GIB), None);
-        assert_eq!(shortfall(10 * GIB, 11 * GIB - 1), Some(1));
-        // Needs 31 GiB, has 24: 8 GiB to free including the 1 GiB margin.
-        assert_eq!(shortfall(31 * GIB, 24 * GIB), Some(8 * GIB));
-        assert_eq!(shortfall(u64::MAX, 0), Some(u64::MAX));
-    }
 
     #[test]
     fn refusal_names_the_volume_and_what_to_free() {
@@ -294,37 +222,6 @@ mod tests {
         assert!(with.contains("Ctrl+C"), "{with}");
         let without = disk_full_line("/home", GIB, 0, false);
         assert!(!without.contains("Enter"), "{without}");
-    }
-
-    #[test]
-    fn waiting_resumes_when_everything_fits() {
-        // Not much was freed (less than a step), but what is left to download fits now.
-        let w = DiskWait::new(2 * GIB, 2 * GIB + 512 * 1024 * 1024);
-        assert!(!w.ready(2 * GIB + 512 * 1024 * 1024));
-        // 2 GiB + 1 GiB margin needed.
-        assert!(!w.ready(3 * GIB - 1));
-        assert!(w.ready(3 * GIB));
-        // Far from fitting and little freed: keep waiting.
-        let w = DiskWait::new(5 * GIB, 10 * 1024 * 1024);
-        assert!(!w.ready(10 * 1024 * 1024));
-        assert!(!w.ready(512 * 1024 * 1024));
-    }
-
-    #[test]
-    fn waiting_resumes_on_enough_progress_room() {
-        let w = DiskWait::new(100 * GIB, 10 * 1024 * 1024);
-        assert!(!w.ready(GIB));
-        assert!(w.ready(GIB + 10 * 1024 * 1024));
-        assert!(w.ready(8 * GIB));
-    }
-
-    #[test]
-    fn free_space_that_never_grew_does_not_retry_by_itself() {
-        // The volume claims room (quota, odd filesystem) but refused the write.
-        let w = DiskWait::new(GIB, 40 * GIB);
-        assert!(!w.ready(40 * GIB));
-        assert!(!w.ready(30 * GIB));
-        assert!(w.ready(40 * GIB + 1));
     }
 
     #[test]
